@@ -1,0 +1,14 @@
+{
+  "id": "0db",
+  "name": "Storage DB",
+  "shortName": "0db",
+  "version": "0.01",
+  "description": "Generic background CSV storage service for Bangle.js 2 apps.",
+  "type": "bootloader",
+  "tags": "storage,database",
+  "supports": ["BANGLEJS2"],
+  "readme": "README.md",
+  "storage": [
+    { "name": "0db.boot.js", "url": "boot.js" }
+  ]
+}

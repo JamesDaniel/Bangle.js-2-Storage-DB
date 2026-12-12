@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES5",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2015"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true
+  },
+  "include": [
+    "src/**/*.ts",
+    "../banglejs2-biometrics/BangleJS2/docs/types/main.d.ts",
+    "../banglejs2-biometrics/BangleJS2/docs/types/bangle_extensions.d.ts"
+  ]
+}

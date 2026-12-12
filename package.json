@@ -1,0 +1,15 @@
+{
+  "name": "banglejs2-storage",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Generic background CSV storage service (0db) for Bangle.js 2 apps",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs",
+    "check": "npm run typecheck && npm run build"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  }
+}
