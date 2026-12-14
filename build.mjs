@@ -51,6 +51,6 @@ const info = {
   type: metadata.type,
   version: metadata.version,
   files: [infoFile, ...storageFiles].join(","),
-  data: `${appId}.meta.json,${appId}.*.csv`,
+  data: `${appId}.*.csv`,
 };
 writeFileSync(`dist/${infoFile}`, `${JSON.stringify(info)}\n`);

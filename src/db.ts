@@ -1,6 +1,9 @@
-import { getDailyFilename, pad2, toUTC } from "./core/dateUtils";
-import { DB_ID, FLUSH_BATCH_SIZE, PARTITION_SEC, StorageDB, StreamState } from "./core/types";
-import { markFileCompleted, resetMetaCache } from "./repos/metaRepo";
+import {
+  DB_ID,
+  FLUSH_BATCH_SIZE,
+  StorageDB,
+  StreamState,
+} from "./core/types";
 import {
   deleteStreamByKey,
   getOrCreateStream,
@@ -8,24 +11,31 @@ import {
   getStreamKeys,
   matchesStream,
 } from "./repos/streamRepo";
-import { ensureSpace, resetLowSpaceState } from "./storage/storageManager";
-import { runSyncManifest, syncFile } from "./sync/sync";
+import { createNextFilename, isValidAppId, isValidNamespace } from "./storage/storageFileManager";
+import {
+  enforceNamespaceQuota,
+  ensureSpace,
+  resetLowSpaceState,
+} from "./storage/storageManager";
+import { deleteFilesUpTo, runSyncManifest, syncFile } from "./sync/sync";
 
 export type { StorageDB };
-export { syncFile };
+export { deleteFilesUpTo as deleteUpTo, syncFile };
 
-function flushStream(state: StreamState, date?: Date): boolean {
+function flushStream(state: StreamState): boolean {
   if (state.buffer.length === 0) return true;
   if (!ensureSpace()) return false;
 
   try {
     const filename =
-      state.activeFilename || getDailyFilename(state.appShort, state.nsShort, date || new Date());
+      state.activeFilename || createNextFilename(state.appId, state.namespace);
     if (!state.activeFile || filename !== state.activeFilename) {
       state.activeFilename = filename;
       state.activeFile = require("Storage").open(filename, "a");
     }
-    state.activeFile.write(`${state.buffer.join("\n")}\n`);
+    const chunk = `${state.buffer.join("\n")}\n`;
+    state.activeFile.write(chunk);
+    state.activeBytes += chunk.length;
     state.buffer = [];
     return true;
   } catch (e) {
@@ -39,49 +49,67 @@ export function hasStorageSpace(): boolean {
   return ensureSpace();
 }
 
+function applyStreamLimits(
+  state: StreamState,
+  maxFileBytes?: number,
+  maxTotalBytes?: number,
+): void {
+  if (maxTotalBytes !== undefined && maxTotalBytes > 0) {
+    state.maxTotalBytes = maxTotalBytes;
+  }
+  if (maxFileBytes !== undefined && maxFileBytes > 0) {
+    state.maxFileBytes = maxFileBytes;
+  }
+  // Ensure at least two files fit inside maxTotalBytes so closed files can always be pruned.
+  const maxAllowedFileBytes = Math.max(1, Math.floor(state.maxTotalBytes / 2));
+  if (state.maxFileBytes > maxAllowedFileBytes) {
+    state.maxFileBytes = maxAllowedFileBytes;
+  }
+}
+
 export function append(
   appId: string,
   namespace: string,
   row: string | (string | number)[],
-  intervalSec?: number,
+  maxFileBytes?: number,
+  maxTotalBytes?: number,
 ): boolean {
+  if (!isValidAppId(appId) || !isValidNamespace(namespace)) return false;
   if (!ensureSpace()) return false;
 
-  const now = new Date();
-  const nowSec = Math.floor(now.getTime() / 1000);
+  const nowMs = Math.floor(Date.now());
   const state = getOrCreateStream(appId, namespace);
-  const interval = intervalSec && intervalSec > PARTITION_SEC ? intervalSec : PARTITION_SEC;
-
-  if (state.lastRecordedSec >= 0 && nowSec < state.lastRecordedSec + interval) {
-    return true;
-  }
-  state.lastRecordedSec = nowSec;
-
-  const nextFilename = getDailyFilename(state.appShort, state.nsShort, now);
+  applyStreamLimits(state, maxFileBytes, maxTotalBytes);
 
   if (!state.activeFilename) {
-    state.activeFilename = nextFilename;
-  } else if (nextFilename !== state.activeFilename) {
-    const prevFilename = state.activeFilename;
+    enforceNamespaceQuota(state.appId, state.namespace, state.maxTotalBytes);
+    state.activeFilename = createNextFilename(state.appId, state.namespace, nowMs);
+    state.activeBytes = 0;
+  } else if (state.activeBytes >= state.maxFileBytes) {
     if (!flushStream(state)) return false;
 
-    markFileCompleted(prevFilename);
-    state.activeFilename = nextFilename;
     state.activeFile = undefined;
+    state.activeFilename = "";
+    state.activeBytes = 0;
+    enforceNamespaceQuota(state.appId, state.namespace, state.maxTotalBytes);
+    state.activeFilename = createNextFilename(state.appId, state.namespace, nowMs);
   }
 
-  const utc = toUTC(now);
-  const timeStr = `${pad2(utc.getHours())}:${pad2(utc.getMinutes())}:${pad2(utc.getSeconds())}`;
   const payload = typeof row === "string" ? row : row.join(",");
-  state.buffer.push(`${timeStr},${payload}`);
+  state.buffer.push(`${nowMs},${payload}`);
 
   if (state.buffer.length >= FLUSH_BATCH_SIZE) {
-    return flushStream(state, now);
+    return flushStream(state);
   }
   return true;
 }
 
-export function flush(appId?: string, namespace?: string): boolean {
+export function flush(
+  appId?: string,
+  namespace?: string,
+  maxFileBytes?: number,
+  maxTotalBytes?: number,
+): boolean {
   if (!ensureSpace()) return false;
 
   let ok = true;
@@ -89,7 +117,16 @@ export function flush(appId?: string, namespace?: string): boolean {
   for (let i = 0; i < keys.length; i++) {
     const state = getStreamByKey(keys[i]);
     if (state && matchesStream(state, appId, namespace)) {
+      applyStreamLimits(state, maxFileBytes, maxTotalBytes);
       if (!flushStream(state)) ok = false;
+      if (state.activeFilename && state.activeBytes >= state.maxFileBytes) {
+        state.activeFile = undefined;
+        state.activeFilename = "";
+        state.activeBytes = 0;
+        enforceNamespaceQuota(state.appId, state.namespace, state.maxTotalBytes);
+      } else if (maxTotalBytes !== undefined && maxTotalBytes > 0) {
+        enforceNamespaceQuota(state.appId, state.namespace, state.maxTotalBytes);
+      }
     }
   }
   return ok;
@@ -105,6 +142,7 @@ export function close(appId?: string, namespace?: string): void {
       flushStream(state);
       state.activeFile = undefined;
       state.activeFilename = "";
+      state.activeBytes = 0;
       state.buffer = [];
       deleteStreamByKey(key);
     }
@@ -112,10 +150,21 @@ export function close(appId?: string, namespace?: string): void {
 }
 
 export function syncManifest(): void {
-  runSyncManifest(() => flush());
+  runSyncManifest(() => {
+    const keys = getStreamKeys();
+    for (let i = 0; i < keys.length; i++) {
+      const state = getStreamByKey(keys[i]);
+      if (!state) continue;
+      flushStream(state);
+      // Detach the active file (keeping maxFileBytes/maxTotalBytes in RAM) so all existing
+      // files are closed/complete for this sync and any new appends go to a fresh file.
+      state.activeFile = undefined;
+      state.activeFilename = "";
+      state.activeBytes = 0;
+    }
+  });
 }
 
 export function resetCache(): void {
-  resetMetaCache();
   resetLowSpaceState();
 }

@@ -1,7 +1,12 @@
-import { formatUTCDate, parseDailyCsvDate } from "../core/dateUtils";
 import { DB_ID, MIN_FREE_BYTES } from "../core/types";
-import { removeCompletedFile, resetMetaCache } from "../repos/metaRepo";
-import { clearAllStreams, invalidateOpenHandles, isFileActive } from "../repos/streamRepo";
+import { clearAllStreams, invalidateOpenHandles } from "../repos/streamRepo";
+import {
+  eraseFile,
+  getFileSize,
+  getNamespaceTotalBytes,
+  getOldestPrunableFiles,
+  getOldestPrunableFilesForNamespace,
+} from "./storageFileManager";
 
 let lowSpaceEmitted = false;
 
@@ -16,65 +21,49 @@ export function resetLowSpaceState(): void {
   lowSpaceEmitted = false;
 }
 
-/**
- * Lists all unique 0db daily CSV filenames on flash, sorted chronologically (oldest date first).
- */
-export function listDailyCsvFiles(): string[] {
-  const all = (require("Storage").list() as string[] | undefined) || [];
-  const uniqueNames: Record<string, boolean> = {};
-
-  for (let i = 0; i < all.length; i++) {
-    let fn = all[i];
-    if (fn.length > 0 && fn.charCodeAt(fn.length - 1) < 32) {
-      fn = fn.substring(0, fn.length - 1);
-    }
-    if (parseDailyCsvDate(fn)) {
-      uniqueNames[fn] = true;
-    }
-  }
-
-  const files = Object.keys(uniqueNames);
-  files.sort((a, b) => {
-    const dateA = parseDailyCsvDate(a) || a;
-    const dateB = parseDailyCsvDate(b) || b;
-    if (dateA !== dateB) return dateA < dateB ? -1 : 1;
-    return a < b ? -1 : a > b ? 1 : 0;
-  });
-
-  return files;
-}
-
-function getOldestPrunableFiles(): string[] {
-  const todayStr = formatUTCDate(new Date());
-  return listDailyCsvFiles().filter((fn) => {
-    const fileDate = parseDailyCsvDate(fn);
-    return fileDate !== undefined && fileDate !== todayStr && !isFileActive(fn);
-  });
-}
-
-function pruneOldestFile(): boolean {
+function pruneOldestStorageFile(): boolean {
   const candidates = getOldestPrunableFiles();
   if (candidates.length === 0) return false;
 
   const oldest = candidates[0];
-  try {
-    console.log(`[${DB_ID}] rolling prune: erasing oldest file ${oldest}`);
-    const f = require("Storage").open(oldest, "r");
-    if (f && typeof f.erase === "function") {
-      f.erase();
-    } else {
-      require("Storage").erase(oldest);
-    }
-    removeCompletedFile(oldest);
-    return true;
-  } catch (e) {
-    console.log(`[${DB_ID}] error erasing ${oldest}: ${e}`);
+  console.log(`[${DB_ID}] rolling prune: erasing oldest file ${oldest}`);
+  return eraseFile(oldest);
+}
+
+/**
+ * Enforces the per-namespace storage ceiling by erasing the oldest closed files
+ * belonging only to `(appId, namespace)` until total bytes are below `maxTotalBytes`.
+ */
+export function enforceNamespaceQuota(
+  appId: string,
+  namespace: string,
+  maxTotalBytes: number,
+): void {
+  let total = getNamespaceTotalBytes(appId, namespace);
+  if (total < maxTotalBytes) return;
+
+  let erasedAny = false;
+  let attempts = 0;
+  while (total >= maxTotalBytes && attempts < 20) {
+    attempts++;
+    const candidates = getOldestPrunableFilesForNamespace(appId, namespace);
+    if (candidates.length === 0) break;
+
+    const oldest = candidates[0];
+    const size = getFileSize(oldest);
+    console.log(`[${DB_ID}] namespace prune (${appId}.${namespace}): erasing ${oldest}`);
+    if (!eraseFile(oldest)) break;
+
+    erasedAny = true;
+    total -= size;
+  }
+
+  if (erasedAny) {
     try {
-      require("Storage").erase(oldest);
-      removeCompletedFile(oldest);
-      return true;
-    } catch (_e2) {
-      return false;
+      invalidateOpenHandles();
+      require("Storage").compact();
+    } catch (e) {
+      console.log(`[${DB_ID}] compact after namespace prune error: ${e}`);
     }
   }
 }
@@ -90,7 +79,6 @@ export function ensureSpace(): boolean {
         | undefined;
       if (stats && stats.trashBytes > 4096 && stats.freeBytes + stats.trashBytes >= MIN_FREE_BYTES) {
         invalidateOpenHandles();
-        resetMetaCache();
         require("Storage").compact();
         free = require("Storage").getFree(false);
       }
@@ -99,15 +87,14 @@ export function ensureSpace(): boolean {
     }
   }
 
-  // 2. Rolling FIFO: prune oldest past-day files and compact until reserve is met
+  // 2. Rolling FIFO: prune oldest closed files and compact until reserve is met
   let pruneAttempts = 0;
   while (free < MIN_FREE_BYTES && pruneAttempts < 10) {
     pruneAttempts++;
-    if (!pruneOldestFile()) break;
+    if (!pruneOldestStorageFile()) break;
 
     try {
       invalidateOpenHandles();
-      resetMetaCache();
       require("Storage").compact();
       free = require("Storage").getFree(false);
     } catch (e) {

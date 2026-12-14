@@ -1,5 +1,4 @@
-import { resetMetaCache, resolveShortIds } from "./metaRepo";
-import { StreamState } from "../core/types";
+import { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_TOTAL_BYTES, StreamState } from "../core/types";
 
 let streams: Record<string, StreamState> = {};
 
@@ -7,16 +6,15 @@ export function getOrCreateStream(appId: string, namespace: string): StreamState
   const key = `${appId}\0${namespace}`;
   let state = streams[key];
   if (!state) {
-    const ids = resolveShortIds(appId, namespace);
     state = {
       appId,
       namespace,
-      appShort: ids.appShort,
-      nsShort: ids.nsShort,
       activeFilename: "",
       activeFile: undefined,
+      activeBytes: 0,
+      maxFileBytes: DEFAULT_MAX_FILE_BYTES,
+      maxTotalBytes: DEFAULT_MAX_TOTAL_BYTES,
       buffer: [],
-      lastRecordedSec: -1,
     };
     streams[key] = state;
   }
@@ -46,10 +44,10 @@ export function clearAllStreams(): void {
     const state = streams[key];
     state.activeFile = undefined;
     state.activeFilename = "";
+    state.activeBytes = 0;
     state.buffer = [];
   }
   streams = {};
-  resetMetaCache();
 }
 
 export function isFileActive(fn: string): boolean {

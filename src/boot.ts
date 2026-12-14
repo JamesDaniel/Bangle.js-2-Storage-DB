@@ -1,6 +1,7 @@
 import {
   append,
   close,
+  deleteUpTo,
   flush,
   hasStorageSpace,
   resetCache,
@@ -16,6 +17,7 @@ const db: StorageDB = {
   close,
   syncManifest,
   syncFile,
+  deleteUpTo,
 };
 
 function teardown(): void {

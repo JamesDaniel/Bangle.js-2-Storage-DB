@@ -11,7 +11,7 @@
   },
   "include": [
     "src/**/*.ts",
-    "../banglejs2-biometrics/BangleJS2/docs/types/main.d.ts",
-    "../banglejs2-biometrics/BangleJS2/docs/types/bangle_extensions.d.ts"
+    "../BangleJS2/docs/types/main.d.ts",
+    "../BangleJS2/docs/types/bangle_extensions.d.ts"
   ]
 }
