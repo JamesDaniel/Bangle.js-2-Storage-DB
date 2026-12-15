@@ -1,4 +1,5 @@
 export const DB_ID = "0db";
+export const INDEX_PREFIX = `${DB_ID}.idx`;
 export const FLUSH_BATCH_SIZE = 20;
 export const MIN_FREE_BYTES = 64 * 1024;
 export const DEFAULT_MAX_FILE_BYTES = 32 * 1024;
@@ -20,9 +21,10 @@ export interface StorageDB {
     maxTotalBytes?: number,
   ): boolean;
   close(appId?: string, namespace?: string): void;
-  syncManifest(): void;
+  syncManifest(appId?: string, namespace?: string): void;
   syncFile(filename: string): void;
   deleteUpTo(filename: string): number;
+  buildIndex(appId?: string, namespace?: string): number;
 }
 
 export interface StreamState {

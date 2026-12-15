@@ -1,4 +1,4 @@
-import { DB_ID } from "../core/types";
+import { DB_ID, INDEX_PREFIX } from "../core/types";
 import { isFileActive } from "../repos/streamRepo";
 
 export const MAX_APP_LEN = 4;
@@ -101,13 +101,18 @@ export function isStorageCsvFile(filename: string): boolean {
  * because the zero-padded base-36 timestamp immediately follows `0db.`).
  */
 export function listFiles(): string[] {
-  const all = (require("Storage").list() as string[] | undefined) || [];
+  const all = (require("Storage").list(/^0db\./) as string[] | undefined) || [];
   const uniqueNames: Record<string, boolean> = {};
 
   for (let i = 0; i < all.length; i++) {
     let fn = all[i];
-    if (fn.length > 0 && fn.charCodeAt(fn.length - 1) < 32) {
-      fn = fn.substring(0, fn.length - 1);
+    if (fn.length > 0) {
+      const last = fn.charCodeAt(fn.length - 1);
+      if (last < 32) {
+        // StorageFile chunks are \x01, \x02, ...; skip chunks > 1 to avoid redundant parsing.
+        if (last !== 1) continue;
+        fn = fn.substring(0, fn.length - 1);
+      }
     }
     if (isStorageCsvFile(fn)) {
       uniqueNames[fn] = true;
@@ -129,12 +134,28 @@ export function listFilesForNamespace(appId: string, namespace: string): string[
   });
 }
 
+const closedFileSizeCache: Record<string, number> = {};
+
+export function clearFileSizeCache(): void {
+  for (const k in closedFileSizeCache) {
+    delete closedFileSizeCache[k];
+  }
+}
+
 /**
  * Returns the byte length of a StorageFile, or 0 if it cannot be read.
  */
 export function getFileSize(filename: string): number {
+  const active = isFileActive(filename);
+  if (!active && closedFileSizeCache[filename] !== undefined) {
+    return closedFileSizeCache[filename];
+  }
   try {
-    return require("Storage").open(filename, "r").getLength() || 0;
+    const size = require("Storage").open(filename, "r").getLength() || 0;
+    if (!active && size > 0) {
+      closedFileSizeCache[filename] = size;
+    }
+    return size;
   } catch (_e) {
     return 0;
   }
@@ -173,10 +194,143 @@ export function isFileReadyToComplete(filename: string): boolean {
   return isStorageCsvFile(filename) && !isFileActive(filename);
 }
 
+/** Per-(appId, namespace) index file, e.g. `0db.idx.bio.hrm`. */
+export function indexFilename(appId: string, namespace: string): string {
+  return `${INDEX_PREFIX}.${appId}.${namespace}`;
+}
+
+function stripChunkSuffix(fn: string): string | undefined {
+  if (fn.length === 0) return undefined;
+  const last = fn.charCodeAt(fn.length - 1);
+  if (last >= 32) return fn;
+  return last === 1 ? fn.substring(0, fn.length - 1) : undefined;
+}
+
+/**
+ * Lists index filenames (`0db.idx.<appId>.<namespace>`), optionally for one app / namespace.
+ */
+export function listIndexFiles(appId?: string, namespace?: string): string[] {
+  const all = (require("Storage").list(/^0db\.idx\./) as string[] | undefined) || [];
+  const unique: Record<string, boolean> = {};
+  for (let i = 0; i < all.length; i++) {
+    const fn = stripChunkSuffix(all[i]);
+    if (!fn) continue;
+    const parts = fn.split(".");
+    if (parts.length !== 4) continue;
+    if (appId !== undefined && parts[2] !== appId) continue;
+    if (namespace !== undefined && parts[3] !== namespace) continue;
+    unique[fn] = true;
+  }
+  const names = Object.keys(unique);
+  names.sort();
+  return names;
+}
+
+let indexBuilding = false;
+let pendingIndexEntries: { filename: string; size: number }[] = [];
+
+function writeIndexLines(idxName: string, lines: string[]): void {
+  if (lines.length === 0) return;
+  try {
+    const idx = require("Storage").open(idxName, "a");
+    for (let i = 0; i < lines.length; i++) {
+      idx.write(lines[i]);
+    }
+  } catch (e) {
+    console.log(`[${DB_ID}] index append error: ${e}`);
+  }
+}
+
+function writeIndexEntry(filename: string, size: number): void {
+  const parsed = parseFilename(filename);
+  if (!parsed) return;
+  writeIndexLines(indexFilename(parsed.appId, parsed.namespace), [`${filename},${size}\n`]);
+}
+
+/**
+ * Records a CLOSED file in its namespace index. Only call once the file will never be appended
+ * to again. While an index is being (re)built, entries are queued and written afterwards.
+ */
+export function appendIndexEntry(filename: string, size: number): void {
+  if (!filename || size <= 0) return;
+  if (indexBuilding) {
+    pendingIndexEntries.push({ filename, size });
+    return;
+  }
+  writeIndexEntry(filename, size);
+}
+
+export function beginIndexBuild(): void {
+  indexBuilding = true;
+}
+
+/**
+ * Ends an index build and writes entries queued while it was running. Files the build already
+ * indexed are skipped to avoid duplicates.
+ */
+export function endIndexBuild(alreadyIndexed: Record<string, boolean>): void {
+  indexBuilding = false;
+  const pending = pendingIndexEntries;
+  pendingIndexEntries = [];
+  for (let i = 0; i < pending.length; i++) {
+    if (!alreadyIndexed[pending[i].filename]) {
+      writeIndexEntry(pending[i].filename, pending[i].size);
+    }
+  }
+}
+
+/**
+ * Writes index lines to one index file using a single open handle (used by buildIndex).
+ */
+export function writeIndexEntries(idxName: string, entries: string[]): void {
+  writeIndexLines(idxName, entries);
+}
+
+const lastFileMs: Record<string, number> = {};
+const lastRowMs: Record<string, number> = {};
+
+function loadStreamClock(appId: string, namespace: string): string {
+  const key = `${appId}.${namespace}`;
+  if (lastFileMs[key] === undefined) {
+    const files = listFilesForNamespace(appId, namespace);
+    let latest = 0;
+    if (files.length > 0) {
+      const parsed = parseFilename(files[files.length - 1]);
+      if (parsed) latest = parsed.timestampMs;
+    }
+    lastFileMs[key] = latest;
+    lastRowMs[key] = latest;
+  }
+  return key;
+}
+
+/**
+ * Sanity check: returns false if `nowMs` is earlier than the newest row/file already recorded
+ * for this stream (e.g. the clock was set backwards). Such rows must not be stored.
+ */
+export function acceptRowTime(appId: string, namespace: string, nowMs: number): boolean {
+  const key = loadStreamClock(appId, namespace);
+  if (nowMs < lastRowMs[key]) return false;
+  lastRowMs[key] = nowMs;
+  return true;
+}
+
+/**
+ * Returns the timestamp to use for a new file: never earlier than, or equal to, the newest
+ * existing file of this stream, so filenames are unique and strictly increasing.
+ */
+export function nextFileMs(appId: string, namespace: string, nowMs: number): number {
+  const key = loadStreamClock(appId, namespace);
+  const ms = nowMs > lastFileMs[key] ? nowMs : lastFileMs[key] + 1;
+  lastFileMs[key] = ms;
+  return ms;
+}
+
 /**
  * Erases a StorageFile from flash, falling back to Storage.erase().
  */
 export function eraseFile(filename: string): boolean {
+  delete closedFileSizeCache[filename];
   try {
     const f = require("Storage").open(filename, "r");
     if (f && typeof f.erase === "function") {

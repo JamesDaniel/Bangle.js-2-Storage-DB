@@ -8,7 +8,26 @@ import {
   getOldestPrunableFilesForNamespace,
 } from "./storageFileManager";
 
+const SYNC_PAUSE_MS = 3 * 60 * 1000;
 let lowSpaceEmitted = false;
+let syncOpsPaused = false;
+let syncPauseTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function pauseSyncOps(): void {
+  syncOpsPaused = true;
+  if (syncPauseTimer !== undefined) {
+    clearTimeout(syncPauseTimer);
+  }
+  syncPauseTimer = setTimeout(resumeSyncOps, SYNC_PAUSE_MS);
+}
+
+export function resumeSyncOps(): void {
+  syncOpsPaused = false;
+  if (syncPauseTimer !== undefined) {
+    clearTimeout(syncPauseTimer);
+    syncPauseTimer = undefined;
+  }
+}
 
 function emitLowSpace(freeBytes: number): void {
   (Bangle as unknown as { emit: (event: string, free: number) => void }).emit(
@@ -39,10 +58,10 @@ export function enforceNamespaceQuota(
   namespace: string,
   maxTotalBytes: number,
 ): void {
+  if (syncOpsPaused) return;
   let total = getNamespaceTotalBytes(appId, namespace);
   if (total < maxTotalBytes) return;
 
-  let erasedAny = false;
   let attempts = 0;
   while (total >= maxTotalBytes && attempts < 20) {
     attempts++;
@@ -54,22 +73,26 @@ export function enforceNamespaceQuota(
     console.log(`[${DB_ID}] namespace prune (${appId}.${namespace}): erasing ${oldest}`);
     if (!eraseFile(oldest)) break;
 
-    erasedAny = true;
     total -= size;
-  }
-
-  if (erasedAny) {
-    try {
-      invalidateOpenHandles();
-      require("Storage").compact();
-    } catch (e) {
-      console.log(`[${DB_ID}] compact after namespace prune error: ${e}`);
-    }
   }
 }
 
 export function ensureSpace(): boolean {
   let free = require("Storage").getFree(false);
+  if (syncOpsPaused) {
+    if (free >= MIN_FREE_BYTES) return true;
+    // Files erased by a sync leave "trash" that only compaction frees. Compaction is deferred
+    // while paused, so count trash as available rather than failing (which makes the sensors
+    // stop recording). The compaction itself runs on the first append after the pause ends.
+    try {
+      const stats = require("Storage").getStats(false) as
+        | { freeBytes: number; trashBytes: number }
+        | undefined;
+      return !!stats && stats.freeBytes + stats.trashBytes >= MIN_FREE_BYTES;
+    } catch (_e) {
+      return false;
+    }
+  }
 
   // 1. Compact existing trash if it restores our reserve
   if (free < MIN_FREE_BYTES) {

@@ -1,5 +1,6 @@
 import {
   append,
+  buildIndex,
   close,
   deleteUpTo,
   flush,
@@ -9,6 +10,7 @@ import {
   syncFile,
   syncManifest,
 } from "./db";
+import { resumeSyncOps } from "./storage/storageManager";
 
 const db: StorageDB = {
   hasStorageSpace,
@@ -18,6 +20,7 @@ const db: StorageDB = {
   syncManifest,
   syncFile,
   deleteUpTo,
+  buildIndex,
 };
 
 function teardown(): void {
@@ -27,6 +30,12 @@ function teardown(): void {
     "kill",
     teardown,
   );
+  if (typeof NRF !== "undefined" && typeof (NRF as unknown as { removeListener?: unknown }).removeListener === "function") {
+    (NRF as unknown as { removeListener: (e: string, fn: () => void) => void }).removeListener(
+      "disconnect",
+      resumeSyncOps,
+    );
+  }
 }
 
 function init(): void {
@@ -42,6 +51,9 @@ function init(): void {
   (global as unknown as { DB: StorageDB }).DB = db;
 
   E.on("kill", teardown);
+  if (typeof NRF !== "undefined") {
+    NRF.on("disconnect", resumeSyncOps);
+  }
 }
 
 init();

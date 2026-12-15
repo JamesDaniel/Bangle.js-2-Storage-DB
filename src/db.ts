@@ -11,16 +11,43 @@ import {
   getStreamKeys,
   matchesStream,
 } from "./repos/streamRepo";
-import { createNextFilename, isValidAppId, isValidNamespace } from "./storage/storageFileManager";
+import {
+  acceptRowTime,
+  appendIndexEntry,
+  clearFileSizeCache,
+  createNextFilename,
+  isValidAppId,
+  isValidNamespace,
+  nextFileMs,
+} from "./storage/storageFileManager";
 import {
   enforceNamespaceQuota,
   ensureSpace,
   resetLowSpaceState,
+  resumeSyncOps,
 } from "./storage/storageManager";
-import { deleteFilesUpTo, runSyncManifest, syncFile } from "./sync/sync";
+import {
+  buildIndex,
+  deleteFilesUpTo,
+  runSyncManifest,
+  syncFile,
+} from "./sync/sync";
 
 export type { StorageDB };
-export { deleteFilesUpTo as deleteUpTo, syncFile };
+export { buildIndex, deleteFilesUpTo as deleteUpTo, syncFile };
+
+/**
+ * Permanently closes the stream's active file (it is never reopened; the next write creates a
+ * new uniquely-named file) and records it in the index. Caller must flush the buffer first.
+ */
+function closeActiveFile(state: StreamState): void {
+  if (state.activeFilename && state.activeBytes > 0) {
+    appendIndexEntry(state.activeFilename, state.activeBytes);
+  }
+  state.activeFile = undefined;
+  state.activeFilename = "";
+  state.activeBytes = 0;
+}
 
 function flushStream(state: StreamState): boolean {
   if (state.buffer.length === 0) return true;
@@ -28,7 +55,12 @@ function flushStream(state: StreamState): boolean {
 
   try {
     const filename =
-      state.activeFilename || createNextFilename(state.appId, state.namespace);
+      state.activeFilename ||
+      createNextFilename(
+        state.appId,
+        state.namespace,
+        nextFileMs(state.appId, state.namespace, Math.floor(Date.now())),
+      );
     if (!state.activeFile || filename !== state.activeFilename) {
       state.activeFilename = filename;
       state.activeFile = require("Storage").open(filename, "a");
@@ -78,21 +110,30 @@ export function append(
   if (!ensureSpace()) return false;
 
   const nowMs = Math.floor(Date.now());
+  // Never store a row (or create a file) older than the newest existing one, e.g. after the
+  // clock was set backwards. Dropped silently so recording is not stopped.
+  if (!acceptRowTime(appId, namespace, nowMs)) return true;
   const state = getOrCreateStream(appId, namespace);
   applyStreamLimits(state, maxFileBytes, maxTotalBytes);
 
   if (!state.activeFilename) {
     enforceNamespaceQuota(state.appId, state.namespace, state.maxTotalBytes);
-    state.activeFilename = createNextFilename(state.appId, state.namespace, nowMs);
+    state.activeFilename = createNextFilename(
+      state.appId,
+      state.namespace,
+      nextFileMs(state.appId, state.namespace, nowMs),
+    );
     state.activeBytes = 0;
   } else if (state.activeBytes >= state.maxFileBytes) {
     if (!flushStream(state)) return false;
 
-    state.activeFile = undefined;
-    state.activeFilename = "";
-    state.activeBytes = 0;
+    closeActiveFile(state);
     enforceNamespaceQuota(state.appId, state.namespace, state.maxTotalBytes);
-    state.activeFilename = createNextFilename(state.appId, state.namespace, nowMs);
+    state.activeFilename = createNextFilename(
+      state.appId,
+      state.namespace,
+      nextFileMs(state.appId, state.namespace, nowMs),
+    );
   }
 
   const payload = typeof row === "string" ? row : row.join(",");
@@ -120,9 +161,7 @@ export function flush(
       applyStreamLimits(state, maxFileBytes, maxTotalBytes);
       if (!flushStream(state)) ok = false;
       if (state.activeFilename && state.activeBytes >= state.maxFileBytes) {
-        state.activeFile = undefined;
-        state.activeFilename = "";
-        state.activeBytes = 0;
+        closeActiveFile(state);
         enforceNamespaceQuota(state.appId, state.namespace, state.maxTotalBytes);
       } else if (maxTotalBytes !== undefined && maxTotalBytes > 0) {
         enforceNamespaceQuota(state.appId, state.namespace, state.maxTotalBytes);
@@ -140,31 +179,28 @@ export function close(appId?: string, namespace?: string): void {
     if (!state) continue;
     if (matchesStream(state, appId, namespace)) {
       flushStream(state);
-      state.activeFile = undefined;
-      state.activeFilename = "";
-      state.activeBytes = 0;
+      closeActiveFile(state);
       state.buffer = [];
       deleteStreamByKey(key);
     }
   }
 }
 
-export function syncManifest(): void {
+export function syncManifest(appId?: string, namespace?: string): void {
   runSyncManifest(() => {
     const keys = getStreamKeys();
     for (let i = 0; i < keys.length; i++) {
       const state = getStreamByKey(keys[i]);
-      if (!state) continue;
+      if (!state || !matchesStream(state, appId, namespace)) continue;
       flushStream(state);
-      // Detach the active file (keeping maxFileBytes/maxTotalBytes in RAM) so all existing
-      // files are closed/complete for this sync and any new appends go to a fresh file.
-      state.activeFile = undefined;
-      state.activeFilename = "";
-      state.activeBytes = 0;
+      // Close the partial active file so it is indexed and synced; new rows go to a new file.
+      closeActiveFile(state);
     }
-  });
+  }, appId, namespace);
 }
 
 export function resetCache(): void {
+  resumeSyncOps();
   resetLowSpaceState();
+  clearFileSizeCache();
 }
