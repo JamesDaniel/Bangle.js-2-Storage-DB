@@ -3,15 +3,15 @@ import { DB_ID, FLUSH_BATCH_SIZE } from "../core/types";
 import { ZeroDbFileMeta } from "./zeroDbFileMeta";
 
 /**
- * Manages buffered appends, flushing, and file rotation for a single (appId, namespace) stream.
+ * Manages buffered CSV appends, flushing, and file rotation for a single (appId, namespace) stream.
  */
-export class ZeroDbFile {
+export class ZeroDbFileCsv {
   readonly meta: ZeroDbFileMeta;
   private handle: StorageFile | undefined;
   private buffer: string[];
 
   constructor(appId: string, namespace: string) {
-    this.meta = new ZeroDbFileMeta(appId, namespace);
+    this.meta = new ZeroDbFileMeta(appId, namespace, "csv");
     this.handle = undefined;
     this.buffer = [];
   }
@@ -49,7 +49,7 @@ export class ZeroDbFile {
     return this.buffer.length;
   }
 
-  append(row: (string | number)[]): boolean {
+  append(row: number[]): boolean {
     const nowMs = nowUtcMs();
     this.buffer.push(`${nowMs},${row.join(",")}`);
 

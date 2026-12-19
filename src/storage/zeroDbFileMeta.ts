@@ -1,8 +1,7 @@
 import { nowUtcMs } from "../core/dateUtils";
-import { DB_ID, MAX_FILE_LINES } from "../core/types";
+import { DB_ID, FileFormat, MAX_FILE_LINES } from "../core/types";
 
 const PREFIX = DB_ID;
-const POSTFIX = "csv";
 const MAX_APP_LEN = 4;
 const MAX_NS_LEN = 5;
 const SEQ_LEN = 8;
@@ -28,51 +27,52 @@ function formatSeq(timestampMs: number): string {
 }
 
 /**
- * Pure metadata and naming rules for a 0db storage file (`0db.<seq8>.<appId>.<namespace>.csv`).
+ * Pure metadata and naming rules for a 0db storage file (`0db.<seq8>.<appId>.<namespace>.<format>`).
  * Performs no flash I/O.
  */
 export class ZeroDbFileMeta {
   static readonly PREFIX = PREFIX;
-  static readonly POSTFIX = POSTFIX;
 
   readonly key: string;
   readonly appId: string;
   readonly namespace: string;
+  readonly format: FileFormat;
   timestampMs: number;
   filename: string;
-  lineCount: number;
+  recordCount: number;
 
-  constructor(appId: string, namespace: string) {
+  constructor(appId: string, namespace: string, format: FileFormat) {
     if (!isValidSegment(appId, MAX_APP_LEN)) {
       throw new Error(`[${PREFIX}] invalid appId: ${appId}`);
     }
     if (!isValidSegment(namespace, MAX_NS_LEN)) {
       throw new Error(`[${PREFIX}] invalid namespace: ${namespace}`);
     }
-    this.key = ZeroDbFileMeta.makeKey(appId, namespace);
+    this.key = ZeroDbFileMeta.makeKey(appId, namespace, format);
     this.appId = appId;
     this.namespace = namespace;
+    this.format = format;
     this.timestampMs = 0;
     this.filename = "";
-    this.lineCount = 0;
+    this.recordCount = 0;
     this.reset();
   }
 
-  static makeKey(appId: string, namespace: string): string {
-    return `${appId}.${namespace}`;
+  static makeKey(appId: string, namespace: string, format: FileFormat): string {
+    return `${appId}.${namespace}.${format}`;
   }
 
   reset(): void {
     this.timestampMs = nowUtcMs();
-    this.filename = `${PREFIX}.${formatSeq(this.timestampMs)}.${this.appId}.${this.namespace}.${POSTFIX}`;
-    this.lineCount = 0;
+    this.filename = `${PREFIX}.${formatSeq(this.timestampMs)}.${this.appId}.${this.namespace}.${this.format}`;
+    this.recordCount = 0;
   }
 
   incrementLineCount(count: number): void {
-    this.lineCount += count;
+    this.recordCount += count;
   }
 
   isFull(): boolean {
-    return this.lineCount >= MAX_FILE_LINES;
+    return this.recordCount >= MAX_FILE_LINES;
   }
 }

@@ -2,6 +2,8 @@ export const DB_ID = "0db";
 export const FLUSH_BATCH_SIZE = 20;
 export const MAX_FILE_LINES = 1000;
 
+export type FileFormat = "csv" | "bin";
+
 export interface OpenFileMeta {
   flushedLines: number;
   bufferedLines: number;
@@ -20,7 +22,8 @@ export interface StorageDB {
   append(
     appId: string,
     namespace: string,
-    row: (string | number)[],
+    row: number[],
+    format?: FileFormat,
   ): boolean;
   deleteFiles(filenames: string[]): number;
   loadListOfAllFiles(): void;

@@ -1,9 +1,9 @@
-import { OpenFileMeta, StorageMeta } from "../core/types";
-import { ZeroDbFile } from "./zeroDbFile";
+import { DB_ID, FileFormat, OpenFileMeta, StorageMeta } from "../core/types";
+import { ZeroDbFileCsv } from "./zeroDbFileCsv";
 import { ZeroDbFileMeta } from "./zeroDbFileMeta";
 
 const BYTES_PER_MB = 1024 * 1024;
-const files: Record<string, ZeroDbFile> = {};
+const files: Record<string, ZeroDbFileCsv> = {};
 const allFiles: Record<string, boolean> = {};
 
 function bytesToMb(bytes: number): number {
@@ -29,7 +29,7 @@ export function getStorageMeta(): StorageMeta {
   for (const k in files) {
     const f = files[k];
     openFiles[k] = {
-      flushedLines: f.meta.lineCount,
+      flushedLines: f.meta.recordCount,
       bufferedLines: f.getBufferLength(),
     };
   }
@@ -114,12 +114,16 @@ export function listSyncableFiles(): string[] {
 export function appendToFile(
   appId: string,
   namespace: string,
-  row: (string | number)[],
+  row: number[],
+  format: FileFormat = "csv",
 ): boolean {
-  const key = ZeroDbFileMeta.makeKey(appId, namespace);
+  if (format !== "csv") {
+    throw new Error(`[${DB_ID}] unsupported format: ${format}`);
+  }
+  const key = ZeroDbFileMeta.makeKey(appId, namespace, format);
   let file = files[key];
   if (!file) {
-    file = new ZeroDbFile(appId, namespace);
+    file = new ZeroDbFileCsv(appId, namespace);
     files[key] = file;
   }
   const prevName = file.meta.filename;

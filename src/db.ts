@@ -1,4 +1,4 @@
-import { StorageDB, StorageMeta } from "./core/types";
+import { FileFormat, StorageDB, StorageMeta } from "./core/types";
 import {
   appendToFile,
   compactStorage as compact,
@@ -8,14 +8,15 @@ import {
   loadListOfAllFiles as loadAllFileNames,
 } from "./storage/storageFileManager";
 
-export type { StorageDB, StorageMeta };
+export type { FileFormat, StorageDB, StorageMeta };
 
 export function append(
   appId: string,
   namespace: string,
-  row: (string | number)[],
+  row: number[],
+  format: FileFormat = "csv",
 ): boolean {
-  return appendToFile(appId, namespace, row);
+  return appendToFile(appId, namespace, row, format);
 }
 
 export function deleteFiles(filenames: string[]): number {
