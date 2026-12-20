@@ -16,34 +16,42 @@ Because `0db.boot.js` starts with `0`, `bootupdate.js` orders it alphabetically 
 | --- | --- | --- | --- | --- |
 | `"int"` | 2 bytes (`int16`) | `-32,768` to `32,767` (whole integers, rounded & clamped) | `0`, `72`, `100`, `-250`, `32000` | Heart rate (`bpm`, `confidence`), counters, percentages |
 | `"decimal3"` | 2 bytes (`int16`) | `-32.768` to `32.767` (3 decimal places; stored as `× 1000`, divide by `1000.0` on decode) | `0.012` → `12`, `-0.985` → `-985`, `1.234` → `1234`, `14.502` → `14502` | Accelerometer in g (`meanX/Y/Z`, `diffX/Y/Z`) |
+
 - `DB.deleteFiles(filenames): number` — erases the specified closed `0db` `StorageFile`s from flash, removes them from the in-memory file set, and returns how many were erased (active working files are skipped).
 - `DB.loadListOfAllFiles(): void` — scans flash once for all `0db` StorageFiles (first chunks only) and refreshes the in-memory file set.
 - `DB.listSyncableFiles(): string[]` — returns all closed `0db` filenames known in memory (excluding active working files) without touching flash.
-- `DB.getStorageMeta(): StorageMeta` — returns `{ totalMb, freeWritableMb, usedMb, garbageMb, freeAfterCompactMb }` from `Storage.getStats()` in megabytes (3 decimal places) so an orchestrator can decide whether to sync, delete, or compact storage.
+- `DB.getStorageMeta(): StorageMeta` — returns `{ totalMb, freeWritableMb, usedMb, garbageMb, freeAfterCompactMb, openFiles }` from `Storage.getStats()` in megabytes (3 decimal places), plus `openFiles` (`{ flushedRecords, bufferedRecords }` per open stream key), so an orchestrator can decide whether to sync, delete, or compact storage.
 - `DB.compactStorage(): void` — releases cached active file handles and runs `require("Storage").compact()` to reclaim trash bytes.
 
 ## Filename Format
 
 Files are stored directly on flash as:
 
-`0db.<seq8>.<appId>.<namespace>.<format>` (`csv` or `bin`)
+`0db.<ts36>.<appId>.<namespace>.<format>` (`csv` or `bin`)
 
-- `<seq8>` — 8-character zero-padded base-36 UTC millisecond creation timestamp (sorts chronologically in alphabetical order).
+- `<ts36>` — 8-character zero-padded base-36 UTC Unix timestamp in milliseconds (sorts chronologically in alphabetical order).
 - `<appId>` — up to 4 characters (no `.` or control characters).
 - `<namespace>` — up to 5 characters (no `.` or control characters).
 
 ## Uploading / Updating on Bangle.js 2
 
-When updating `0db.boot.js` over the Espruino IDE / REPL, avoid running `load("bootupdate.js")` directly while client apps (like `bio`) are active—`load("bootupdate.js")` executes the old `.boot0` first and then overwrites it underneath running apps.
-
-Instead, use:
-
-1. Stop running apps and clear RAM:
+1. Stop running apps and clear RAM (but runs .boot0)
    ```js
    reset()
    ```
-2. Upload the new `dist/0db.boot.js` (and `dist/0db.info` if changed) to Storage.
-3. Rebuild `.boot0` without executing the old `.boot0`, then boot cleanly:
+2. Remove all listeners from reloaded .boot0
    ```js
-   eval(require("Storage").read("bootupdate.js"));load()
+   E.removeAllListeners()  // removes kill, init, errorFlag, etc.
+   Bangle.removeAllListeners()  // removes HRM, accel, touch, lock, lcdPower, charging, etc.
+   NRF.removeAllListeners()  // removes connect, disconnect, etc.
+   clearInterval(); clearTimeout(); clearWatch();  // stops any active timers or button watches that might fire while bootupdate.js is rewriting .boot0.
+   ```
+3. Upload the new `dist/0db.boot.js` (and `dist/0db.info` if changed) to Storage.
+4. Rebuild `.boot0` without executing the old `.boot0`.
+   ```js
+   eval(require("Storage").read("bootupdate.js"))
+   ```
+5. Cleanly boot
+   ```js
+   load()
    ```
