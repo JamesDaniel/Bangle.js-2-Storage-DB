@@ -1,9 +1,18 @@
-import { DB_ID, FileFormat, OpenFileMeta, StorageMeta } from "../core/types";
+import {
+  CsvSchema,
+  FileSchema,
+  OpenFileMeta,
+  StorageMeta,
+} from "../core/types";
+import { ZeroDbFileBin } from "./zeroDbFileBin";
 import { ZeroDbFileCsv } from "./zeroDbFileCsv";
 import { ZeroDbFileMeta } from "./zeroDbFileMeta";
 
+type ZeroDbFile = ZeroDbFileCsv | ZeroDbFileBin;
+
 const BYTES_PER_MB = 1024 * 1024;
-const files: Record<string, ZeroDbFileCsv> = {};
+const DEFAULT_SCHEMA: CsvSchema = { format: "csv" };
+const files: Record<string, ZeroDbFile> = {};
 const allFiles: Record<string, boolean> = {};
 
 function bytesToMb(bytes: number): number {
@@ -29,8 +38,8 @@ export function getStorageMeta(): StorageMeta {
   for (const k in files) {
     const f = files[k];
     openFiles[k] = {
-      flushedLines: f.meta.recordCount,
-      bufferedLines: f.getBufferLength(),
+      flushedRecords: f.meta.recordCount,
+      bufferedRecords: f.getBufferedRecordCount(),
     };
   }
   return {
@@ -111,19 +120,26 @@ export function listSyncableFiles(): string[] {
   return syncable;
 }
 
-export function appendToFile(
+/**
+ * Appends one numeric record to the `(appId, namespace, schema.format)` stream,
+ * prepending UTC Unix milliseconds as the first value.
+ *
+ * Defaults to `{ format: "csv" }` when `schema` is omitted. For binary files, pass a
+ * module-level `{ format: "bin", cols: [...] }` schema (see `BinCol` in `core/types.ts`).
+ */
+export function append(
   appId: string,
   namespace: string,
   row: number[],
-  format: FileFormat = "csv",
+  schema: FileSchema = DEFAULT_SCHEMA,
 ): boolean {
-  if (format !== "csv") {
-    throw new Error(`[${DB_ID}] unsupported format: ${format}`);
-  }
-  const key = ZeroDbFileMeta.makeKey(appId, namespace, format);
+  const isBin = schema.format === "bin";
+  const key = ZeroDbFileMeta.makeKey(appId, namespace, isBin ? "bin" : "csv");
   let file = files[key];
   if (!file) {
-    file = new ZeroDbFileCsv(appId, namespace);
+    file = isBin
+      ? new ZeroDbFileBin(appId, namespace, schema)
+      : new ZeroDbFileCsv(appId, namespace, schema);
     files[key] = file;
   }
   const prevName = file.meta.filename;

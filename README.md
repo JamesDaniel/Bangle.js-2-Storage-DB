@@ -1,12 +1,21 @@
 # Storage DB (`0db`)
 
-A generic background CSV storage service for **Bangle.js 2** apps.
+A generic background CSV and binary storage service for **Bangle.js 2** apps.
 
 Because `0db.boot.js` starts with `0`, `bootupdate.js` orders it alphabetically before lettered app boot scripts in `.boot0`, making `global.DB` available to client apps on boot.
 
 ## API (`global.DB`)
 
-- `DB.append(appId, namespace, row): boolean` — takes `row` as `(string | number)[]`, prepends UTC epoch milliseconds as the first column, buffers 20 rows in RAM before flushing whole batches to flash, and rotates to a new file after reaching `1000` lines. Throws if `appId`/`namespace` are invalid; returns `false` if a flush fails.
+- `DB.append(appId, namespace, row, schema?): boolean` — takes `row` as `number[]`, prepends UTC epoch milliseconds as the first value, buffers 20 records in RAM before flushing whole batches to flash, and rotates to a new file after reaching `1000` records. Throws if `appId`/`namespace` are invalid; returns `false` if a flush fails.
+  - `schema` defaults to `{ format: "csv" }`. Define schemas once as module-level `const` objects to avoid per-sample allocations.
+  - For binary files, pass `{ format: "bin", cols: [...] }`. Each record is encoded little-endian with an 8-byte `int64` UTC ms timestamp followed by each column in `cols`, using `0xFE` byte-escaping (`0xFE` → `0xFE 0x00`, `0xFF` → `0xFE 0x01`) so Espruino's `StorageFile` EOF byte (`0xFF`) never appears on flash.
+
+### Binary Column Types (`BinCol`)
+
+| Type | Size | Range | Example Values | Typical Use |
+| --- | --- | --- | --- | --- |
+| `"int"` | 2 bytes (`int16`) | `-32,768` to `32,767` (whole integers, rounded & clamped) | `0`, `72`, `100`, `-250`, `32000` | Heart rate (`bpm`, `confidence`), counters, percentages |
+| `"decimal3"` | 2 bytes (`int16`) | `-32.768` to `32.767` (3 decimal places; stored as `× 1000`, divide by `1000.0` on decode) | `0.012` → `12`, `-0.985` → `-985`, `1.234` → `1234`, `14.502` → `14502` | Accelerometer in g (`meanX/Y/Z`, `diffX/Y/Z`) |
 - `DB.deleteFiles(filenames): number` — erases the specified closed `0db` `StorageFile`s from flash, removes them from the in-memory file set, and returns how many were erased (active working files are skipped).
 - `DB.loadListOfAllFiles(): void` — scans flash once for all `0db` StorageFiles (first chunks only) and refreshes the in-memory file set.
 - `DB.listSyncableFiles(): string[]` — returns all closed `0db` filenames known in memory (excluding active working files) without touching flash.
@@ -17,7 +26,7 @@ Because `0db.boot.js` starts with `0`, `bootupdate.js` orders it alphabetically 
 
 Files are stored directly on flash as:
 
-`0db.<seq8>.<appId>.<namespace>.csv`
+`0db.<seq8>.<appId>.<namespace>.<format>` (`csv` or `bin`)
 
 - `<seq8>` — 8-character zero-padded base-36 UTC millisecond creation timestamp (sorts chronologically in alphabetical order).
 - `<appId>` — up to 4 characters (no `.` or control characters).

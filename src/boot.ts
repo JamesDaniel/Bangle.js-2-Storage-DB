@@ -1,3 +1,4 @@
+import { StorageDB } from "./core/types";
 import {
   append,
   compactStorage,
@@ -5,8 +6,7 @@ import {
   getStorageMeta,
   listSyncableFiles,
   loadListOfAllFiles,
-  StorageDB,
-} from "./db";
+} from "./storage/storageFileManager";
 
 const db: StorageDB = {
   append,

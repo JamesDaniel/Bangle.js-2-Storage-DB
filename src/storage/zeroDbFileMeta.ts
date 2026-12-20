@@ -1,5 +1,11 @@
 import { nowUtcMs } from "../core/dateUtils";
-import { DB_ID, FileFormat, MAX_FILE_LINES } from "../core/types";
+import {
+  BinCol,
+  DB_ID,
+  FileFormat,
+  FileSchema,
+  MAX_FILE_RECORDS,
+} from "../core/types";
 
 const PREFIX = DB_ID;
 const MAX_APP_LEN = 4;
@@ -37,21 +43,23 @@ export class ZeroDbFileMeta {
   readonly appId: string;
   readonly namespace: string;
   readonly format: FileFormat;
+  readonly cols: BinCol[] | undefined;
   timestampMs: number;
   filename: string;
   recordCount: number;
 
-  constructor(appId: string, namespace: string, format: FileFormat) {
+  constructor(appId: string, namespace: string, schema: FileSchema) {
     if (!isValidSegment(appId, MAX_APP_LEN)) {
       throw new Error(`[${PREFIX}] invalid appId: ${appId}`);
     }
     if (!isValidSegment(namespace, MAX_NS_LEN)) {
       throw new Error(`[${PREFIX}] invalid namespace: ${namespace}`);
     }
-    this.key = ZeroDbFileMeta.makeKey(appId, namespace, format);
+    this.key = ZeroDbFileMeta.makeKey(appId, namespace, schema.format);
     this.appId = appId;
     this.namespace = namespace;
-    this.format = format;
+    this.format = schema.format;
+    this.cols = schema.format === "bin" ? schema.cols : undefined;
     this.timestampMs = 0;
     this.filename = "";
     this.recordCount = 0;
@@ -68,11 +76,11 @@ export class ZeroDbFileMeta {
     this.recordCount = 0;
   }
 
-  incrementLineCount(count: number): void {
+  incrementRecordCount(count: number): void {
     this.recordCount += count;
   }
 
   isFull(): boolean {
-    return this.recordCount >= MAX_FILE_LINES;
+    return this.recordCount >= MAX_FILE_RECORDS;
   }
 }

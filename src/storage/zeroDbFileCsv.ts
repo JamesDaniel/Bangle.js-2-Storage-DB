@@ -1,5 +1,5 @@
 import { nowUtcMs } from "../core/dateUtils";
-import { DB_ID, FLUSH_BATCH_SIZE } from "../core/types";
+import { CsvSchema, DB_ID, FLUSH_BATCH_SIZE } from "../core/types";
 import { ZeroDbFileMeta } from "./zeroDbFileMeta";
 
 /**
@@ -10,8 +10,8 @@ export class ZeroDbFileCsv {
   private handle: StorageFile | undefined;
   private buffer: string[];
 
-  constructor(appId: string, namespace: string) {
-    this.meta = new ZeroDbFileMeta(appId, namespace, "csv");
+  constructor(appId: string, namespace: string, schema: CsvSchema = { format: "csv" }) {
+    this.meta = new ZeroDbFileMeta(appId, namespace, schema);
     this.handle = undefined;
     this.buffer = [];
   }
@@ -23,10 +23,10 @@ export class ZeroDbFileCsv {
       if (!this.handle) {
         this.handle = require("Storage").open(this.meta.filename, "a");
       }
-      const lineCount = this.buffer.length;
+      const recordCount = this.buffer.length;
       const chunk = `${this.buffer.join("\n")}\n`;
       this.handle.write(chunk);
-      this.meta.incrementLineCount(lineCount);
+      this.meta.incrementRecordCount(recordCount);
       this.buffer = [];
       return true;
     } catch (e) {
@@ -45,7 +45,7 @@ export class ZeroDbFileCsv {
     this.handle = undefined;
   }
 
-  getBufferLength(): number {
+  getBufferedRecordCount(): number {
     return this.buffer.length;
   }
 
