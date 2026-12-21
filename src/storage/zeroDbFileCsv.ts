@@ -1,6 +1,9 @@
 import { nowUtcMs } from "../core/dateUtils";
-import { CsvSchema, DB_ID, FLUSH_BATCH_SIZE } from "../core/types";
+import { CsvSchema, DB_ID } from "../core/types";
 import { ZeroDbFileMeta } from "./zeroDbFileMeta";
+
+const FLUSH_BATCH_SIZE = 20;
+const MAX_FILE_RECORDS = 1000;
 
 /**
  * Manages buffered CSV appends, flushing, and file rotation for a single (appId, namespace) stream.
@@ -56,7 +59,7 @@ export class ZeroDbFileCsv {
     if (this.buffer.length < FLUSH_BATCH_SIZE) return true;
 
     if (!this.flush()) return false;
-    if (this.meta.isFull()) {
+    if (this.meta.recordCount >= MAX_FILE_RECORDS) {
       this.rotate();
     }
     return true;

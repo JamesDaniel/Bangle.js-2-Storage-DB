@@ -4,7 +4,6 @@ import {
   DB_ID,
   FileFormat,
   FileSchema,
-  MAX_FILE_RECORDS,
 } from "../core/types";
 
 const PREFIX = DB_ID;
@@ -78,9 +77,5 @@ export class ZeroDbFileMeta {
 
   incrementRecordCount(count: number): void {
     this.recordCount += count;
-  }
-
-  isFull(): boolean {
-    return this.recordCount >= MAX_FILE_RECORDS;
   }
 }

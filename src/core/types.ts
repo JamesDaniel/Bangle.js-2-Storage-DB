@@ -1,6 +1,4 @@
 export const DB_ID = "0db";
-export const FLUSH_BATCH_SIZE = 20;
-export const MAX_FILE_RECORDS = 1000;
 
 export type FileFormat = "csv" | "bin";
 

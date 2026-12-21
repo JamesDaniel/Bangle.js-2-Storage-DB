@@ -1,7 +1,10 @@
 import { writeCol, writeInt64LE } from "../core/bangleBinaryUtils";
 import { nowUtcMs } from "../core/dateUtils";
-import { BinCol, BinSchema, DB_ID, FLUSH_BATCH_SIZE } from "../core/types";
+import { BinCol, BinSchema, DB_ID } from "../core/types";
 import { ZeroDbFileMeta } from "./zeroDbFileMeta";
+
+const FLUSH_BATCH_SIZE = 20;
+const MAX_FILE_RECORDS = 1000;
 
 /**
  * Encodes a timestamp (64-bit LE int, Unix ms) followed by row values encoded per `cols`
@@ -70,7 +73,7 @@ export class ZeroDbFileBin {
     if (this.buffer.length < FLUSH_BATCH_SIZE) return true;
 
     if (!this.flush()) return false;
-    if (this.meta.isFull()) {
+    if (this.meta.recordCount >= MAX_FILE_RECORDS) {
       this.rotate();
     }
     return true;
