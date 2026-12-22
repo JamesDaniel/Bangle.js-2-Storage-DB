@@ -3,6 +3,7 @@ import {
   append,
   compactStorage,
   deleteFiles,
+  flushAll,
   getStorageMeta,
   listSyncableFiles,
   loadListOfAllFiles,
@@ -14,6 +15,7 @@ const db: StorageDB = {
   loadListOfAllFiles,
   listSyncableFiles,
   getStorageMeta,
+  flushAll,
   compactStorage,
 };
 

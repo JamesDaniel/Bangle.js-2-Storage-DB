@@ -1,18 +1,17 @@
 import {
   CsvSchema,
   FileSchema,
-  OpenFileMeta,
   StorageMeta,
 } from "../core/types";
-import { ZeroDbFileBin } from "./zeroDbFileBin";
-import { ZeroDbFileCsv } from "./zeroDbFileCsv";
-import { ZeroDbFileMeta } from "./zeroDbFileMeta";
+import { BinFileWriter } from "./binFileWriter";
+import { CsvFileWriter } from "./csvFileWriter";
+import { FileMeta } from "./fileMeta";
 
-type ZeroDbFile = ZeroDbFileCsv | ZeroDbFileBin;
+type FileWriter = CsvFileWriter | BinFileWriter;
 
 const BYTES_PER_MB = 1024 * 1024;
 const DEFAULT_SCHEMA: CsvSchema = { format: "csv" };
-const files: Record<string, ZeroDbFile> = {};
+const files: Record<string, FileWriter> = {};
 const allFiles: Record<string, boolean> = {};
 
 function bytesToMb(bytes: number): number {
@@ -34,21 +33,12 @@ export function getStorageMeta(): StorageMeta {
   const freeBytes = stats.freeBytes || 0;
   const fileBytes = stats.fileBytes || 0;
   const trashBytes = stats.trashBytes || 0;
-  const openFiles: Record<string, OpenFileMeta> = {};
-  for (const k in files) {
-    const f = files[k];
-    openFiles[k] = {
-      flushedRecords: f.meta.recordCount,
-      bufferedRecords: f.getBufferedRecordCount(),
-    };
-  }
   return {
     totalMb: bytesToMb(totalBytes),
     freeWritableMb: bytesToMb(freeBytes),
     usedMb: bytesToMb(fileBytes),
     garbageMb: bytesToMb(trashBytes),
     freeAfterCompactMb: bytesToMb(freeBytes + trashBytes),
-    openFiles,
   };
 }
 
@@ -78,6 +68,24 @@ export function deleteFiles(filenames: string[]): number {
 }
 
 /**
+ * Flushes all buffered records across every active stream to flash and rotates any non-empty
+ * active files so they become immediately syncable. Returns the number of files closed.
+ */
+export function flushAll(): number {
+  let closed = 0;
+  for (const k in files) {
+    const file = files[k];
+    const prevName = file.meta.filename;
+    const ok = file.flushAndRotate();
+    if (ok && file.meta.filename !== prevName) {
+      allFiles[prevName] = true;
+      closed++;
+    }
+  }
+  return closed;
+}
+
+/**
  * Compacts flash storage to reclaim deleted/trash bytes.
  * Releases cached StorageFile handles first so active streams re-open at their new flash addresses.
  */
@@ -96,7 +104,8 @@ export function loadListOfAllFiles(): void {
   for (const k in allFiles) {
     delete allFiles[k];
   }
-  const raw = (require("Storage").list(/^0db\..*\x01$/) as string[] | undefined) || [];
+  const raw =
+    (require("Storage").list(/^0db\..*\.(csv|bin)\x01$/) as string[] | undefined) || [];
   for (let i = 0; i < raw.length; i++) {
     allFiles[raw[i].slice(0, -1)] = true;
   }
@@ -133,13 +142,14 @@ export function append(
   row: number[],
   schema: FileSchema = DEFAULT_SCHEMA,
 ): boolean {
-  const isBin = schema.format === "bin";
-  const key = ZeroDbFileMeta.makeKey(appId, namespace, isBin ? "bin" : "csv");
+  const key = FileMeta.makeKey(appId, namespace, schema.format);
   let file = files[key];
   if (!file) {
-    file = isBin
-      ? new ZeroDbFileBin(appId, namespace, schema)
-      : new ZeroDbFileCsv(appId, namespace, schema);
+    if (schema.format === "bin") {
+      file = new BinFileWriter(appId, namespace, schema);
+    } else {
+      file = new CsvFileWriter(appId, namespace, schema);
+    }
     files[key] = file;
   }
   const prevName = file.meta.filename;

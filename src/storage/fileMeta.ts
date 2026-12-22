@@ -35,7 +35,7 @@ function formatSeq(timestampMs: number): string {
  * Pure metadata and naming rules for a 0db storage file (`0db.<seq8>.<appId>.<namespace>.<format>`).
  * Performs no flash I/O.
  */
-export class ZeroDbFileMeta {
+export class FileMeta {
   static readonly PREFIX = PREFIX;
 
   readonly key: string;
@@ -46,6 +46,7 @@ export class ZeroDbFileMeta {
   timestampMs: number;
   filename: string;
   recordCount: number;
+  byteCount: number;
 
   constructor(appId: string, namespace: string, schema: FileSchema) {
     if (!isValidSegment(appId, MAX_APP_LEN)) {
@@ -54,14 +55,15 @@ export class ZeroDbFileMeta {
     if (!isValidSegment(namespace, MAX_NS_LEN)) {
       throw new Error(`[${PREFIX}] invalid namespace: ${namespace}`);
     }
-    this.key = ZeroDbFileMeta.makeKey(appId, namespace, schema.format);
+    this.key = FileMeta.makeKey(appId, namespace, schema.format);
     this.appId = appId;
     this.namespace = namespace;
     this.format = schema.format;
-    this.cols = schema.format === "bin" ? schema.cols : undefined;
+    this.cols = schema.cols;
     this.timestampMs = 0;
     this.filename = "";
     this.recordCount = 0;
+    this.byteCount = 0;
     this.reset();
   }
 
@@ -73,9 +75,14 @@ export class ZeroDbFileMeta {
     this.timestampMs = nowUtcMs();
     this.filename = `${PREFIX}.${formatSeq(this.timestampMs)}.${this.appId}.${this.namespace}.${this.format}`;
     this.recordCount = 0;
+    this.byteCount = 0;
   }
 
   incrementRecordCount(count: number): void {
     this.recordCount += count;
+  }
+
+  incrementByteCount(bytes: number): void {
+    this.byteCount += bytes;
   }
 }

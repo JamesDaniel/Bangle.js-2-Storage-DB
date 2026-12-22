@@ -1,20 +1,20 @@
 import { nowUtcMs } from "../core/dateUtils";
 import { CsvSchema, DB_ID } from "../core/types";
-import { ZeroDbFileMeta } from "./zeroDbFileMeta";
+import { FileMeta } from "./fileMeta";
 
 const FLUSH_BATCH_SIZE = 20;
 const MAX_FILE_RECORDS = 1000;
 
 /**
- * Manages buffered CSV appends, flushing, and file rotation for a single (appId, namespace) stream.
+ * Manages buffered CSV appends, flushing, and file rotation for a single `(appId, namespace)` stream.
  */
-export class ZeroDbFileCsv {
-  readonly meta: ZeroDbFileMeta;
+export class CsvFileWriter {
+  readonly meta: FileMeta;
   private handle: StorageFile | undefined;
   private buffer: string[];
 
   constructor(appId: string, namespace: string, schema: CsvSchema = { format: "csv" }) {
-    this.meta = new ZeroDbFileMeta(appId, namespace, schema);
+    this.meta = new FileMeta(appId, namespace, schema);
     this.handle = undefined;
     this.buffer = [];
   }
@@ -30,6 +30,7 @@ export class ZeroDbFileCsv {
       const chunk = `${this.buffer.join("\n")}\n`;
       this.handle.write(chunk);
       this.meta.incrementRecordCount(recordCount);
+      this.meta.incrementByteCount(chunk.length);
       this.buffer = [];
       return true;
     } catch (e) {
@@ -48,8 +49,12 @@ export class ZeroDbFileCsv {
     this.handle = undefined;
   }
 
-  getBufferedRecordCount(): number {
-    return this.buffer.length;
+  flushAndRotate(): boolean {
+    if (!this.flush()) return false;
+    if (this.meta.recordCount > 0) {
+      this.rotate();
+    }
+    return true;
   }
 
   append(row: number[]): boolean {

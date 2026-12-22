@@ -8,19 +8,20 @@ Because `0db.boot.js` starts with `0`, `bootupdate.js` orders it alphabetically 
 
 - `DB.append(appId, namespace, row, schema?): boolean` — takes `row` as `number[]`, prepends UTC epoch milliseconds as the first value, buffers 20 records in RAM before flushing whole batches to flash, and rotates to a new file after reaching `1000` records. Throws if `appId`/`namespace` are invalid; returns `false` if a flush fails.
   - `schema` defaults to `{ format: "csv" }`. Define schemas once as module-level `const` objects to avoid per-sample allocations.
-  - For binary files, pass `{ format: "bin", cols: [...] }`. Each record is encoded little-endian with an 8-byte `int64` UTC ms timestamp followed by each column in `cols`, using `0xFE` byte-escaping (`0xFE` → `0xFE 0x00`, `0xFF` → `0xFE 0x01`) so Espruino's `StorageFile` EOF byte (`0xFF`) never appears on flash.
+  - For binary files, pass `{ format: "bin", cols: [...] }`. Rows are buffered in RAM until reaching `2,000` bytes, then flushed as a framed `StorageFile` chunk (`[byteLen (2B uint16 LE) | baseTimestampMs (8B int64 LE) | records | crc32 (4B uint32 LE)]`, where each record starts with a 4B `uint32` LE ms delta from the previous timestamp, escaped with `0xFE` → `0xFE 0x00`, `0xFF` → `0xFE 0x01`) until the file reaches `64,000` bytes and rotates.
 
 ### Binary Column Types (`BinCol`)
 
 | Type | Size | Range | Example Values | Typical Use |
 | --- | --- | --- | --- | --- |
-| `"int"` | 2 bytes (`int16`) | `-32,768` to `32,767` (whole integers, rounded & clamped) | `0`, `72`, `100`, `-250`, `32000` | Heart rate (`bpm`, `confidence`), counters, percentages |
-| `"decimal3"` | 2 bytes (`int16`) | `-32.768` to `32.767` (3 decimal places; stored as `× 1000`, divide by `1000.0` on decode) | `0.012` → `12`, `-0.985` → `-985`, `1.234` → `1234`, `14.502` → `14502` | Accelerometer in g (`meanX/Y/Z`, `diffX/Y/Z`) |
+| `"uint8"` | 1 byte (`uint8`) | `0` to `255` (whole unsigned integers, rounded & clamped) | `0`, `72`, `100`, `220` | Heart rate (`bpm`, `confidence`), battery % |
+| `"int16_3"` | 2 bytes (`int16`) | `-32.768` to `32.767` (3 decimal places; stored as `× 1000`, divide by `1000.0` on decode) | `0.012` → `12`, `-0.985` → `-985`, `1.234` → `1234`, `14.502` → `14502` | Accelerometer in g (`meanX/Y/Z`, `diffX/Y/Z`) |
 
 - `DB.deleteFiles(filenames): number` — erases the specified closed `0db` `StorageFile`s from flash, removes them from the in-memory file set, and returns how many were erased (active working files are skipped).
 - `DB.loadListOfAllFiles(): void` — scans flash once for all `0db` StorageFiles (first chunks only) and refreshes the in-memory file set.
 - `DB.listSyncableFiles(): string[]` — returns all closed `0db` filenames known in memory (excluding active working files) without touching flash.
-- `DB.getStorageMeta(): StorageMeta` — returns `{ totalMb, freeWritableMb, usedMb, garbageMb, freeAfterCompactMb, openFiles }` from `Storage.getStats()` in megabytes (3 decimal places), plus `openFiles` (`{ flushedRecords, bufferedRecords }` per open stream key), so an orchestrator can decide whether to sync, delete, or compact storage.
+- `DB.getStorageMeta(): StorageMeta` — returns `{ totalMb, freeWritableMb, usedMb, garbageMb, freeAfterCompactMb }` from `Storage.getStats()` in megabytes (3 decimal places), so an orchestrator can decide whether to sync, delete, or compact storage.
+- `DB.flushAll(): number` — flushes all buffered records across active streams to flash, rotates any non-empty files so they become syncable, and returns how many files were closed.
 - `DB.compactStorage(): void` — releases cached active file handles and runs `require("Storage").compact()` to reclaim trash bytes.
 
 ## Filename Format
