@@ -12,7 +12,7 @@ type FileWriter = CsvFileWriter | BinFileWriter;
 const BYTES_PER_MB = 1024 * 1024;
 const DEFAULT_SCHEMA: CsvSchema = { format: "csv" };
 const files: Record<string, FileWriter> = {};
-const allFiles: Record<string, boolean> = {};
+let allFiles: Record<string, boolean> = {};
 
 function bytesToMb(bytes: number): number {
   return Math.round((bytes / BYTES_PER_MB) * 1000) / 1000;
@@ -101,11 +101,9 @@ export function compactStorage(): void {
  * `allFiles` set. Not called automatically on boot.
  */
 export function loadListOfAllFiles(): void {
-  for (const k in allFiles) {
-    delete allFiles[k];
-  }
+  allFiles = {};
   const raw =
-    (require("Storage").list(/^0db\..*\.(csv|bin)\x01$/) as string[] | undefined) || [];
+    (require("Storage").list(/^0db\..*\x01$/) as string[] | undefined) || [];
   for (let i = 0; i < raw.length; i++) {
     allFiles[raw[i].slice(0, -1)] = true;
   }
